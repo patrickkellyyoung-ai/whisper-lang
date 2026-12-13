@@ -97,6 +97,9 @@ class Document:
 class LanguageServer:
     def __init__(self):
         self.documents: dict[str, Document] = {}
+        from whisper_lang.lsp.lsp_nav_v2 import NavigationIndex
+
+        self.navigation = NavigationIndex()
         self.initialized = False
         self.shutdown_requested = False
         self.exit_code: int | None = None
@@ -139,8 +142,29 @@ class LanguageServer:
         if method == "initialize":
             if not request or self.initialized:
                 raise RequestError(-32600, "initialize must be a single request")
+            roots = []
+            root_uri = params.get("rootUri")
+            if root_uri is not None:
+                if not isinstance(root_uri, str):
+                    raise RequestError(-32602, "rootUri must be a URI string or null")
+                roots.append(root_uri)
+            folders = params.get("workspaceFolders", [])
+            if folders is not None:
+                if not isinstance(folders, list):
+                    raise RequestError(-32602, "workspaceFolders must be an array")
+                for folder in folders:
+                    if not isinstance(folder, dict) or not isinstance(folder.get("uri"), str):
+                        raise RequestError(-32602, "each workspace folder requires a URI string")
+                    roots.append(folder["uri"])
+            self.navigation.set_workspace_roots(roots)
             self.initialized = True
-            return {"capabilities": {"textDocumentSync": 1, "positionEncoding": "utf-16"},
+            return {"capabilities": {
+                        "textDocumentSync": 1,
+                        "positionEncoding": "utf-16",
+                        "definitionProvider": True,
+                        "referencesProvider": True,
+                        "workspaceSymbolProvider": True,
+                    },
                     "serverInfo": {"name": "whisper-lsp", "version": "0.1.0"}}, []
         if not self.initialized:
             raise RequestError(-32002, "server is not initialized")
@@ -155,6 +179,34 @@ class LanguageServer:
             if request:
                 raise RequestError(-32600, "initialized must be a notification")
             return None, []
+        if method in ("textDocument/definition", "textDocument/references"):
+            if not request:
+                raise RequestError(-32600, f"{method} must be a request")
+            document = self._document(params)
+            uri = document["uri"]
+            if uri not in self.documents:
+                return (None if method.endswith("definition") else []), []
+            position = params.get("position")
+            if (not isinstance(position, dict) or type(position.get("line")) is not int
+                    or type(position.get("character")) is not int
+                    or position["line"] < 0 or position["character"] < 0):
+                raise RequestError(-32602, "position requires nonnegative integer line and character")
+            if method.endswith("definition"):
+                return self.navigation.definition(uri, position), []
+            context = params.get("context", {})
+            if not isinstance(context, dict):
+                raise RequestError(-32602, "references context must be an object")
+            include = context.get("includeDeclaration", True)
+            if type(include) is not bool:
+                raise RequestError(-32602, "includeDeclaration must be a boolean")
+            return self.navigation.references(uri, position, include_declaration=include), []
+        if method == "workspace/symbol":
+            if not request:
+                raise RequestError(-32600, "workspace/symbol must be a request")
+            query = params.get("query", "")
+            if not isinstance(query, str):
+                raise RequestError(-32602, "workspace symbol query must be a string")
+            return self.navigation.workspace_symbols(query), []
         if method in ("textDocument/didOpen", "textDocument/didChange", "textDocument/didClose"):
             if request:
                 raise RequestError(-32600, "document synchronization must be a notification")
@@ -182,10 +234,12 @@ class LanguageServer:
                 if uri not in self.documents:
                     raise RequestError(-32602, "cannot close a document that is not open")
                 del self.documents[uri]
+                self.navigation.remove_document(uri)
                 return None, [{"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics",
                                "params": {"uri": uri, "diagnostics": []}}]
             notification = self._publish(document)
             self.documents[uri] = document
+            self.navigation.update_document(uri, document.text)
             return None, [notification]
         raise RequestError(-32601, f"method not found: {method}")
 

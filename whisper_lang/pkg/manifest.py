@@ -207,7 +207,8 @@ def resolve_dependencies(manifest: Manifest,
         if not ok_versions:
             raise ResolutionError(
                 [f"no version of {name!r} satisfies {specs[name]} (available: {sorted(candidates)})"])
-        best = max(ok_versions, key=semver_key)
+        # Build metadata has equal precedence; break ties for reproducible locks.
+        best = max(ok_versions, key=lambda version: (semver_key(version), version))
         deps = dict(candidates[best])
         locked[name] = LockedPackage(name=name, version=best, dependencies=deps)
         for dep, spec in sorted(deps.items()):

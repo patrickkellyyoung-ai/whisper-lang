@@ -31,6 +31,7 @@ _MODULES = {
     "stats": "stats_lib", "stats_lib": "stats_lib",
     "parallel": "parallel_lib",
     "trie": "trie_lib",
+    "shell": "shell_lib", "shell_lib": "shell_lib",
 }
 _NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 

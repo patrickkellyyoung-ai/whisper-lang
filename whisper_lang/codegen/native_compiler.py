@@ -141,7 +141,7 @@ def _collect_modules(entry_file: Path, seen: set[Path] | None = None) -> list[Pa
     return order
 
 
-def compile_whisper_to_rust(entry_file: Path) -> str:
+def compile_whisper_to_rust(entry_file: Path, *, dce: bool = False) -> str:
     """Translate a multi-module Whisper (.wh) program into standalone Rust source."""
     modules = _collect_modules(entry_file)
     set_user_functions(scan_user_functions(m.read_text(encoding="utf-8") for m in modules))  # WHISP-239: user names win
@@ -152,7 +152,11 @@ def compile_whisper_to_rust(entry_file: Path) -> str:
     has_main_fn = False
 
     for mod_path in modules:
-        lines = _normalize_braces_to_indent(mod_path.read_text(encoding="utf-8")).splitlines()
+        source = _normalize_braces_to_indent(mod_path.read_text(encoding="utf-8"))
+        if dce:
+            from whisper_lang.codegen.dce_pass import eliminate_source
+            source = eliminate_source(source)
+        lines = source.splitlines()
         i = 0
         while i < len(lines):
             raw = lines[i]
@@ -356,11 +360,12 @@ def _emit_rust_block(
     return "\n".join(out) + "\n"
 
 
-def build_native_exe(entry_file: str | Path, out_exe: str | Path, *, release: bool = False) -> Path:
+def build_native_exe(entry_file: str | Path, out_exe: str | Path, *, release: bool = False,
+                     dce: bool = False) -> Path:
     """Compile a Whisper `.wh` entry file (and its local imports) to a real native `.exe`."""
     entry = Path(entry_file)
     if not entry.is_file():
         raise NativeCompileError(f"no such file: {entry}")
-    rust_src = compile_whisper_to_rust(entry)
+    rust_src = compile_whisper_to_rust(entry, dce=dce)
     out_abs = build_executable(rust_src, str(out_exe), release=release)
     return Path(out_abs)

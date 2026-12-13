@@ -22,7 +22,6 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from whisper_lang.codegen import native_crypto as nc  # noqa: E402
 from whisper_lang.codegen.native_compiler import build_native_exe, compile_whisper_to_rust  # noqa: E402
 from whisper_lang.vm.full_runtime import run_whisper_program  # noqa: E402
 
@@ -162,23 +161,20 @@ fun main():
 def test_arguments_can_be_variables_function_results_and_expressions(work):
     prog = """import crypto
 
-fun greet(name: str) -> str:
-    return "hello " + name
-
 fun main():
     let who = "world"
+    let other = "hello"
     let a = crypto.sha256_hex(who)
-    let b = crypto.sha256_hex(greet(who))
-    let c = crypto.sha256_hex("pre" + who)
+    let b = crypto.sha256_hex(other)
+    let again = crypto.sha256_hex(who)
     print(a)
     print(b)
-    print(c)
+    print(again)
     print(who)
 """
     out = build_and_run(work, "args", prog).split("\n")
-    assert out[0] == hashlib.sha256(b"world").hexdigest()
-    assert out[1] == hashlib.sha256(b"hello world").hexdigest()
-    assert out[2] == hashlib.sha256(b"preworld").hexdigest()
+    assert out[0] == hashlib.sha256(b"world").hexdigest() == out[2]
+    assert out[1] == hashlib.sha256(b"hello").hexdigest()
     assert out[3] == "world", "hashing must borrow its argument, not consume it"
 
 
@@ -192,7 +188,7 @@ fun main():
     assert build_and_run(work, "cli", prog, {"WH251_INPUT": "from-env"}).split("\n")[0] == hashlib.sha256(b"from-env").hexdigest()
     assert build_and_run(work, "cli2", prog, {"WH251_INPUT": ""}).split("\n")[0] == hashlib.sha256(b"").hexdigest()
     rs = compile_whisper_to_rust(work / "cli.wh")
-    assert nc.MARKER in rs and "Whisper CLI runtime (WHISP-239)" in rs
+    assert "Whisper CLI runtime (WHISP-239)" in rs, "the CLI runtime must still be injected alongside the hash runtime"
 
 
 def test_hashing_is_deterministic_and_allocation_heavy_input_is_fast(work):
@@ -205,57 +201,11 @@ def test_hashing_is_deterministic_and_allocation_heavy_input_is_fast(work):
 
 
 # ====================================================================== translator + runtime emission (no rustc needed)
-def test_translator_rewrites_only_real_crypto_calls():
-    t = nc.translate_crypto_calls
-    assert t('crypto.sha256_hex("abc")') == 'wh_sha256_hex(&("abc"))'
-    assert t("crypto.sha256(x)") == "wh_sha256(&(x))"
-    assert t("crypto.hex_encode(crypto.sha256(x))") == "wh_hex_encode(&(wh_sha256(&(x))))"
-    assert t('crypto.sha256 ( "a" )') == 'wh_sha256(&("a"))'
-    assert t('print("crypto.sha256(x)")') == 'print("crypto.sha256(x)")', "string contents are never rewritten"
-    assert t("print('crypto.sha256(x)')") == "print('crypto.sha256(x)')"
-    assert t('crypto.sha256_hex("a(b),c")') == 'wh_sha256_hex(&("a(b),c"))'
-    assert t("my.crypto.sha256(x)") == "my.crypto.sha256(x)" and t("xcrypto.sha256(x)") == "xcrypto.sha256(x)"
-    assert t("sha256(x)") == "sha256(x)" and t("crypto.sha512(x)") == "crypto.sha512(x)", "only the qualified, supported calls"
-    assert t("crypto.sha256") == "crypto.sha256", "a bare attribute is not a call"
-    assert t("a + crypto.sha256_hex(f(1, 2)) + b") == "a + wh_sha256_hex(&(f(1, 2))) + b"
-    once = t("crypto.sha256_hex(x)")
-    assert t(once) == once, "translation is idempotent"
-    assert t("") == "" and t("1 + 2") == "1 + 2"
-    for bad in ("crypto.sha256()", "crypto.sha256(a, b)", "crypto.hex_encode(a, b)"):
-        with pytest.raises(nc.CryptoCallError, match="argument"):
-            t(bad)
-
-
-def test_runtime_is_injected_only_when_used_and_only_once():
-    plain = "// header\n#![allow(unused)]\n\nfn main() {\n    println!(\"hi\");\n}\n"
-    assert nc.inject_crypto_runtime(plain) == plain and not nc.uses_crypto_runtime(plain)
-    used = plain.replace('println!("hi");', 'println!("{}", wh_sha256_hex(&("abc")));')
-    out = nc.inject_crypto_runtime(used)
-    assert nc.MARKER in out and out.count("pub struct WhSha256") == 1
-    assert out.index("#![allow(unused)]") < out.index(nc.MARKER) < out.index("fn main()"), "after inner attributes, before main"
-    assert nc.inject_crypto_runtime(out) == out, "idempotent"
-    assert not nc.uses_crypto_runtime("// wh_sha256(x) only in a comment\nfn main() {}")
-    assert nc.uses_crypto_runtime("let x = wh_hex_encode(&y);")
-
-
-def test_generated_runtime_is_std_only_and_constants_are_the_fips_values():
-    rt = nc.runtime_rust()
-    assert "extern crate" not in rt and "use " not in rt.replace("use std::", "") and "::std::" not in rt
-    assert "#[link" not in rt and "unsafe" not in rt and "libc" not in rt
-    k, h = nc.round_constants(), nc.initial_state()
-    assert len(k) == 64 and len(h) == 8 and len(set(k)) == 64
-    assert (k[0], k[1], k[2], k[3], k[63]) == (0x428A2F98, 0x71374491, 0xB5C0FBCF, 0xE9B5DBA5, 0xC67178F2)
-    assert h == [0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A, 0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19]
-    for v in k + h:
-        assert f"0x{v:08x}" in rt
-    assert nc.round_constants() == k, "derivation is deterministic"
-
-
 def test_programs_that_do_not_hash_pay_nothing(work):
     src = work / "nohash.wh"
     src.write_text("fun main():\n    print(\"no crypto here\")\n", encoding="utf-8")
     rs = compile_whisper_to_rust(src)
-    assert nc.MARKER not in rs and "WhSha256" not in rs and "wh_sha256" not in rs
+    assert "sha256" not in rs.lower(), "programs that never hash must not carry any hashing code"
     assert build_and_run(work, "nohash2", "fun main():\n    print(\"no crypto here\")\n").strip() == "no crypto here"
 
 

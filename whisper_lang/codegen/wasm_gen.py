@@ -308,7 +308,10 @@ class _FunctionEmitter:
         return lines
 
 
-def generate_wat(module: Module) -> str:
+def generate_wat(module: Module, *, entrypoints=None) -> str:
+    if entrypoints is not None:
+        from whisper_lang.codegen.dce_pass import eliminate_wir
+        module = eliminate_wir(module, entrypoints=entrypoints).module
     if not isinstance(module, Module) or not module.functions:
         raise WasmError("expected a nonempty WIR Module")
     if module.globals or module.structs:
@@ -324,14 +327,14 @@ def generate_wat(module: Module) -> str:
     return "\n".join(lines) + "\n"
 
 
-def generate_wasm(module: Module) -> bytes:
+def generate_wasm(module: Module, *, entrypoints=None) -> bytes:
     try:
         import wasmtime
     except ModuleNotFoundError as exc:
         if exc.name != "wasmtime":
             raise
         raise WasmError("binary assembly requires installing requirements-wasm.txt") from exc
-    data = bytes(wasmtime.wat2wasm(generate_wat(module)))
+    data = bytes(wasmtime.wat2wasm(generate_wat(module, entrypoints=entrypoints)))
     wasmtime.Module.validate(wasmtime.Engine(), data)
     return data
 

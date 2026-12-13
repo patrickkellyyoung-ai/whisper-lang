@@ -169,6 +169,11 @@ def _build_stdlib_module(name: str) -> Any:
         "collections": "whisper_lang.stdlib.collections",
         "assert": "whisper_lang.stdlib.assert_lib",
         "df": "whisper_lang.stdlib.df_lib",
+        "web": "whisper_lang.web",
+        "dom": "whisper_lang.stdlib.dom_lib",
+        "ui": "whisper_lang.ui",
+        "timer": "whisper_lang.stdlib.timer_lib",
+        "proc": "whisper_lang.stdlib.proc_lib",
     }
     if short in mod_map:
         try:

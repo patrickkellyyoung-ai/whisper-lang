@@ -1,8 +1,8 @@
 {
   "project": "Whisper Lang Frenzy 4 (v1.0) \u2014 Pro DX, IDE v2, Ship-Anywhere (.exe/.wasm), Security & v1.0.0",
-  "ticket_count": 120,
-  "total_points": 41850,
-  "id_range": "WHISP-601..WHISP-720",
+  "ticket_count": 126,
+  "total_points": 43985,
+  "id_range": "WHISP-601..WHISP-726",
   "tickets": [
     {
       "id": "WHISP-601",
@@ -1203,6 +1203,66 @@
       "file": "tests/v10/test_whisp_720_v1_signoff.py",
       "deliverable": "Implement WHISPER LANG `v1.0.0` FINAL RELEASE QUALIFICATION SIGN-OFF at tests/v10/test_whisp_720_v1_signoff.py with production-grade quality and zero stubs.",
       "acceptance": "Executable pytest/cargo test passes for WHISP-720 (test_whisp_720_v1_signoff) with sealed TEST RECEIPT."
+    },
+    {
+      "id": "WHISP-721",
+      "epic": "F4-E: Visual Studio-Style Drag-and-Drop UI Designer",
+      "tier": "M",
+      "points": 360,
+      "title": "Visual Studio-style Drag-and-Drop UI Canvas & Layout Grid",
+      "file": "ide/js/visual_designer.js",
+      "deliverable": "Interactive drag-and-drop visual form canvas supporting snap-to-grid, reorder, nesting, selection handles & undo/redo.",
+      "acceptance": "Executable pytest test passes for WHISP-721 with sealed TEST RECEIPT."
+    },
+    {
+      "id": "WHISP-722",
+      "epic": "F4-E: Visual Studio-Style Drag-and-Drop UI Designer",
+      "tier": "M",
+      "points": 350,
+      "title": "Visual Designer Component Toolbox (Button, Input, Table, Chart, AI Chat)",
+      "file": "ide/js/toolbox.js",
+      "deliverable": "Searchable Toolbox palette for dragging std.ui widgets onto the visual canvas with category filters.",
+      "acceptance": "Executable pytest test passes for WHISP-722 with sealed TEST RECEIPT."
+    },
+    {
+      "id": "WHISP-723",
+      "epic": "F4-E: Visual Studio-Style Drag-and-Drop UI Designer",
+      "tier": "M",
+      "points": 350,
+      "title": "Live Properties Inspector (text, colors, spacing, size, bindings)",
+      "file": "ide/js/properties_panel.js",
+      "deliverable": "Right-hand Visual Studio-style Properties grid updating selected canvas components live.",
+      "acceptance": "Executable pytest test passes for WHISP-723 with sealed TEST RECEIPT."
+    },
+    {
+      "id": "WHISP-724",
+      "epic": "F4-E: Visual Studio-Style Drag-and-Drop UI Designer",
+      "tier": "L",
+      "points": 370,
+      "title": "Bi-Directional Visual Canvas <-> Clean Whisper (.wh) std.ui Code Generator",
+      "file": "ide/js/designer_codegen.js",
+      "deliverable": "Live-generate clean, formatted, runnable .wh std.ui code from the visual canvas and sync edits back.",
+      "acceptance": "Executable pytest test passes for WHISP-724 with sealed TEST RECEIPT."
+    },
+    {
+      "id": "WHISP-725",
+      "epic": "F4-E: Visual Studio-Style Drag-and-Drop UI Designer",
+      "tier": "M",
+      "points": 350,
+      "title": "Visual Event Wiring (on_click / on_submit -> auto-generated .wh handlers)",
+      "file": "ide/js/event_wiring.js",
+      "deliverable": "Double-click any widget on canvas to generate and jump straight to its Whisper event handler function.",
+      "acceptance": "Executable pytest test passes for WHISP-725 with sealed TEST RECEIPT."
+    },
+    {
+      "id": "WHISP-726",
+      "epic": "F4-E: Visual Studio-Style Drag-and-Drop UI Designer",
+      "tier": "M",
+      "points": 355,
+      "title": "Visual Form Designer E2E QA (Canvas -> Generated .wh -> Live Run)",
+      "file": "tests/v10/test_whisp_726_visual_designer.py",
+      "deliverable": "Verify dragging components produces valid .wh std.ui code that executes cleanly via whisper run.",
+      "acceptance": "Executable pytest test passes for WHISP-726 with sealed TEST RECEIPT."
     }
   ]
 }

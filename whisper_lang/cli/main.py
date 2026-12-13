@@ -453,6 +453,22 @@ def cmd_run(args) -> int:
 
 
 def cmd_build(args) -> int:
+    if getattr(args, "js", False):
+        # WHISP-506: Whisper -> clean ES2022 JavaScript.
+        out_path = Path(args.output) if args.output else Path(args.file).with_suffix(".js")
+        try:
+            if getattr(args, "bundle", False):
+                # WHISP-514: multi-file .wh imports -> one .js bundle.
+                from whisper_lang.codegen.js_bundler import JsBundleError, bundle
+                built = bundle(args.file, out_path).path
+            else:
+                from whisper_lang.codegen.js_compiler import compile_file
+                built = compile_file(args.file, out_path)
+        except (ValueError, OSError) as exc:
+            print(f"whisper: {exc}", file=sys.stderr)
+            return 1
+        print(f"built JavaScript {built}")
+        return 0
     use_native = bool(getattr(args, "native", False)) or (
         bool(args.output) and str(args.output).lower().endswith(".exe")
     )
@@ -481,31 +497,14 @@ def cmd_build(args) -> int:
 
 
 def cmd_repl(args) -> int:
-    env: dict = {}
-    while True:
-        try:
-            line = input(">> ")
-        except EOFError:
-            print()
-            return 0
-        except KeyboardInterrupt:
-            print()
-            return 0
-        stripped = line.strip()
-        if not stripped:
-            continue
-        out: list[str] = []
-        try:
-            keep = _exec_line(line, env, out, 0)
-        except RuntimeExit as exc:
-            return exc.code
-        except WhisperCLIError as exc:
-            print(f"error: {exc}", file=sys.stderr)
-            continue
-        for o in out:
-            print(o)
-        if not keep:
-            return 0
+    # WHISP-601: multi-line full-language repl v2 (replaces the v1 loop;
+    # WHISP-101's scripted-session expectations still hold).
+    from whisper_lang.vm.repl_v2 import run_repl
+    try:
+        return run_repl()
+    except KeyboardInterrupt:
+        print()
+        return 0
 
 
 def cmd_test(args) -> int:
@@ -538,8 +537,10 @@ def cmd_test(args) -> int:
 
 
 def cmd_fmt(args) -> int:
+    # WHISP-602: formatter v2 (comment-preserving, indent + brace styles).
+    from whisper_lang.tools.formatter_v2 import format_source as format_v2
     source = _read(args.file)
-    formatted = format_source(source)
+    formatted = format_v2(source, style=getattr(args, "style", "indent") or "indent")
     if args.check:
         if formatted != source:
             print(f"{args.file}: not formatted", file=sys.stderr)
@@ -562,6 +563,9 @@ def _manifest_text(name: str) -> str:
 
 def cmd_pkg(args) -> int:
     action = args.pkg_action
+    if action == "graph":
+        from whisper_lang.pkg.dep_graph import cmd_graph
+        return cmd_graph(args.dir, args.graph_format, args.graph_output)
     if action == "init":
         root = Path(args.dir)
         root.mkdir(parents=True, exist_ok=True)
@@ -702,6 +706,17 @@ def cmd_bench(args) -> int:
     return 0
 
 
+def cmd_mem_profile(args) -> int:
+    from whisper_lang.tools.mem_profiler import MemoryProfilerError, profile_file
+
+    try:
+        report = profile_file(args.file, top=args.top, frames=args.frames)
+    except MemoryProfilerError as exc:
+        raise WhisperCLIError(str(exc)) from exc
+    print(report.to_json() if args.json else report.to_text())
+    return 0
+
+
 def cmd_clean(args) -> int:
     import shutil
 
@@ -720,6 +735,8 @@ def cmd_clean(args) -> int:
 
 def cmd_ide(args) -> int:
     import subprocess
+    import threading
+    import time
 
     repo_root = Path(__file__).resolve().parents[2]
     ide_server = repo_root / "ide" / "server.py"
@@ -727,7 +744,50 @@ def cmd_ide(args) -> int:
         print("whisper: optional Whisper IDE is not installed", file=sys.stderr)
         return 1
     cmd = [sys.executable, str(ide_server), "--port", str(args.port)]
+    if getattr(args, "window", False):
+        def _open_win() -> None:
+            time.sleep(1.2)
+            from whisper_lang.cli.ide_window import build_ide_window_cmd
+            try:
+                subprocess.Popen(build_ide_window_cmd(port=args.port))
+            except Exception:
+                pass
+        threading.Thread(target=_open_win, daemon=True).start()
     return subprocess.call(cmd)
+
+
+def _cmd_watch_cli(args) -> int:
+    from whisper_lang.cli.cmd_watch import watch
+    p = Path(args.file)
+    def _runner(_src: str) -> int:
+        ns = argparse.Namespace(file=str(p), program_args=[])
+        return cmd_run(ns)
+    watch(p, _runner, cycles=args.cycles, pause_s=args.interval)
+    return 0
+
+
+def _cmd_doc_cli(args) -> int:
+    from whisper_lang.tools.docgen import generate_docs_for_path
+    md = generate_docs_for_path(Path(args.path))
+    if args.output:
+        out = Path(args.output)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(md, encoding="utf-8")
+        print(f"wrote docs -> {out}")
+    else:
+        print(md)
+    return 0
+
+
+def _cmd_userscript_cli(args) -> int:
+    from whisper_lang.tools.userscript import package_userscript
+    src = Path(args.file)
+    js_out = package_userscript(src)
+    out = Path(args.output) if args.output else src.with_suffix(".user.js")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(js_out, encoding="utf-8")
+    print(f"built userscript -> {out}")
+    return 0
 
 
 def cmd_explain(args) -> int:
@@ -771,6 +831,21 @@ def cmd_changelog(args) -> int:
     return changelog_main(forwarded)
 
 
+def cmd_learn(args) -> int:
+    from whisper_lang.tools.learn_cli import main as learn_main
+
+    forwarded = []
+    if args.lesson is not None:
+        forwarded.extend(["--lesson", str(args.lesson)])
+    if args.all:
+        forwarded.append("--all")
+    if args.list:
+        forwarded.append("--list")
+    if args.check is not None:
+        forwarded.extend(["--check", args.check])
+    return learn_main(forwarded)
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="whisper", description="Whisper language standalone CLI")
     p.add_argument("--version", action="version", version=f"whisper {__version__}")
@@ -783,6 +858,8 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("build", help="build a standalone script or native executable from a .wh program")
     s.add_argument("file"); s.add_argument("-o", "--output", default=None)
     s.add_argument("--native", action="store_true", help="compile to a standalone native executable via rustc")
+    s.add_argument("--js", action="store_true", help="compile to clean ES2022 JavaScript (WHISP-506)")
+    s.add_argument("--bundle", action="store_true", help="with --js: bundle local .wh imports into one .js file (WHISP-514)")
     s.add_argument("--release", action="store_true", help="enable release optimizations for native builds")
     s.set_defaults(func=cmd_build)
     s = sub.add_parser("check", help="lex/parse-check a .wh file")
@@ -791,11 +868,15 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("test", help="run .wh programs (assert statements gate)")
     s.add_argument("path", nargs="?", default="."); s.set_defaults(func=cmd_test)
     s = sub.add_parser("fmt", help="format a .wh file")
-    s.add_argument("file"); s.add_argument("--check", action="store_true"); s.set_defaults(func=cmd_fmt)
+    s.add_argument("file"); s.add_argument("--check", action="store_true")
+    s.add_argument("--style", choices=["indent", "brace"], default="indent", help="layout style (WHISP-602)")
+    s.set_defaults(func=cmd_fmt)
     s = sub.add_parser("lint", help="lint a .wh file")
     s.add_argument("file"); s.set_defaults(func=cmd_lint)
     s = sub.add_parser("pkg", help="package manifest commands")
-    s.add_argument("pkg_action", choices=["init", "validate"])
+    s.add_argument("pkg_action", choices=["init", "validate", "graph"])
+    s.add_argument("--format", dest="graph_format", choices=["text", "dot", "svg", "json"], default="text")
+    s.add_argument("--output", dest="graph_output", help="write the dependency graph to this file")
     s.add_argument("dir", nargs="?", default="."); s.set_defaults(func=cmd_pkg)
     s = sub.add_parser("new", help="scaffold a new Whisper project")
     s.add_argument("name")
@@ -813,6 +894,13 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--runs", type=int, default=5)
     s.add_argument("--native", action="store_true")
     s.set_defaults(func=cmd_bench)
+    s = sub.add_parser("profile", help="profile Python allocations while running a .wh program")
+    s.add_argument("file")
+    s.add_argument("--mem", action="store_true", required=True, help="measure Python traced allocations")
+    s.add_argument("--top", type=int, default=20)
+    s.add_argument("--frames", type=int, default=10)
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(func=cmd_mem_profile)
     s = sub.add_parser("clean", help="remove build artifacts and cache directories")
     s.add_argument("dir", nargs="?", default=".")
     s.set_defaults(func=cmd_clean)
@@ -827,6 +915,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(func=cmd_schema_gen)
     s = sub.add_parser("ide", help="launch the optional Whisper IDE")
     s.add_argument("--port", type=int, default=8765)
+    s.add_argument("--window", action="store_true", help="open Whisper IDE in its own desktop window")
     s.set_defaults(func=cmd_ide)
     s = sub.add_parser("changelog", help="generate a Git changelog (offline or via APEX)")
     s.add_argument("--repo", default=".", help="Git repository path")
@@ -849,6 +938,34 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("review", help="automated bug & safety review of a .wh file")
     s.add_argument("file")
     s.set_defaults(func=cmd_review)
+    s = sub.add_parser("learn", help="guided lessons using the standalone parser and VM")
+    s.add_argument("--lesson", type=int)
+    group = s.add_mutually_exclusive_group()
+    group.add_argument("--all", action="store_true")
+    group.add_argument("--list", action="store_true")
+    group.add_argument("--check")
+    s.set_defaults(func=cmd_learn)
+    from whisper_lang.cli.cmd_serve import cmd_serve
+    s = sub.add_parser("serve", help="serve a 1-file reactive Whisper web app")
+    s.add_argument("file")
+    s.add_argument("--host", default="127.0.0.1")
+    s.add_argument("--port", type=int, default=8080)
+    s.set_defaults(func=cmd_serve)
+    from whisper_lang.cli.cmd_ship import add_ship_subparser
+    add_ship_subparser(sub)
+    s = sub.add_parser("watch", help="watch a .wh file and re-run on save")
+    s.add_argument("file")
+    s.add_argument("--cycles", type=int, default=1000)
+    s.add_argument("--interval", type=float, default=0.5)
+    s.set_defaults(func=_cmd_watch_cli)
+    s = sub.add_parser("doc", help="generate Markdown/HTML API docs from .wh comments")
+    s.add_argument("path")
+    s.add_argument("-o", "--output", default=None)
+    s.set_defaults(func=_cmd_doc_cli)
+    s = sub.add_parser("userscript", help="package a .wh script as a browser .user.js userscript")
+    s.add_argument("file")
+    s.add_argument("-o", "--output", default=None)
+    s.set_defaults(func=_cmd_userscript_cli)
     return p
 
 
