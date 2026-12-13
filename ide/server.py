@@ -84,13 +84,61 @@ def make_handler(apex_provider=None, apex_model: str = "apex-default", max_body:
             src = data.get("source")
             return src if isinstance(src, str) else None
 
+        def _send_bytes(self, status: int, content_type: str, data: bytes) -> None:
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(data)
+
         def do_GET(self) -> None:
+            from pathlib import Path
+            ide_dir = Path(__file__).resolve().parent
+            repo_dir = ide_dir.parent
             route = self.path.split("?", 1)[0]
             if route == "/health":
                 self._send(200, {"ok": True, "version": __version__, "loopback": True})
             elif route == "/api/lsp/capabilities":
                 self._send(200, {"capabilities": {"textDocumentSync": 1},
                                  "serverInfo": {"name": "whisper-lsp", "version": __version__}})
+            elif route == "/api/examples":
+                ex_dir = repo_dir / "examples"
+                items = []
+                if ex_dir.is_dir():
+                    for p in sorted(ex_dir.glob("*.wh")):
+                        try:
+                            items.append({"name": p.name, "source": p.read_text(encoding="utf-8", errors="replace")})
+                        except OSError:
+                            pass
+                self._send(200, {"ok": True, "examples": items})
+            elif route == "/api/doctor":
+                import shutil, subprocess, urllib.request
+                rustc = shutil.which("rustc")
+                rustc_ver = subprocess.run([rustc, "--version"], capture_output=True, text=True).stdout.strip() if rustc else "not found"
+                atlas_ok = False
+                try:
+                    with urllib.request.urlopen("http://127.0.0.1:11435/health", timeout=1.0) as r:
+                        atlas_ok = (r.status == 200)
+                except Exception:
+                    pass
+                self._send(200, {
+                    "ok": True,
+                    "whisper": __version__,
+                    "python": sys.version.split()[0],
+                    "rustc": rustc_ver,
+                    "atlas_online": atlas_ok,
+                })
+            elif route in ("/", "/studio", "/ide", "/ide/", "/ide/index.html", "/index.html"):
+                target = ide_dir / ("studio.html" if (ide_dir / "studio.html").is_file() else "index.html")
+                self._send_bytes(200, "text/html; charset=utf-8", target.read_bytes())
+            elif route.startswith("/js/") or route.startswith("/ide/js/"):
+                rel = route.split("/js/", 1)[1]
+                p = (ide_dir / "js" / rel).resolve()
+                if p.is_file() and str(p).startswith(str((ide_dir / "js").resolve())):
+                    self._send_bytes(200, "application/javascript; charset=utf-8", p.read_bytes())
+                else:
+                    self._send(404, _err("NOT_FOUND", f"no asset {route}"))
             else:
                 self._send(404, _err("NOT_FOUND", f"no route {route}"))
 
@@ -115,12 +163,103 @@ def make_handler(apex_provider=None, apex_model: str = "apex-default", max_body:
                 source = self._source(data)
                 if source is None:
                     return self._send(400, _err("BAD_REQUEST", "source (string) is required"))
+                from whisper_lang.cli.main import _needs_full_runtime
+                if _needs_full_runtime(source):
+                    from whisper_lang.vm.full_runtime import WhisperRuntimeError, run_whisper_program
+                    try:
+                        ret, printed, _env = run_whisper_program(source, call_main=True, capture_stdout=True)
+                        if ret is not None and ret != 0 and not printed:
+                            printed = [str(ret)]
+                        self._send(200, {"ok": True, "output": printed, "error": None})
+                    except WhisperRuntimeError as exc:
+                        self._send(200, {"ok": False, "output": [], "error": str(exc)})
+                    return
                 try:
                     out, _env = run_source(source)
                 except WhisperCLIError as exc:
                     self._send(200, {"ok": False, "output": [], "error": str(exc)})
                     return
                 self._send(200, {"ok": True, "output": out, "error": None})
+            elif route == "/api/build-native":
+                import subprocess, tempfile
+                from pathlib import Path
+                from whisper_lang.codegen.native_compiler import build_native_exe
+                source = self._source(data)
+                if source is None:
+                    return self._send(400, _err("BAD_REQUEST", "source (string) is required"))
+                try:
+                    with tempfile.TemporaryDirectory(prefix="wh_ide_exe_") as td:
+                        src_p = Path(td) / "app.wh"
+                        exe_p = Path(td) / "app.exe"
+                        src_p.write_text(source, encoding="utf-8")
+                        built = build_native_exe(src_p, exe_p, release=True)
+                        size_kb = round(built.stat().st_size / 1024.0, 1)
+                        run = subprocess.run([str(built)], cwd=td, capture_output=True, text=True, timeout=15)
+                        self._send(200, {
+                            "ok": run.returncode == 0,
+                            "size_kb": size_kb,
+                            "output": run.stdout.splitlines(),
+                            "error": run.stderr.strip() or None,
+                        })
+                except Exception as exc:
+                    self._send(200, {"ok": False, "size_kb": 0, "output": [], "error": str(exc)})
+                return
+            elif route == "/api/save":
+                from pathlib import Path
+                name = str(data.get("name") or "").strip()
+                source = self._source(data)
+                if not name or source is None:
+                    return self._send(400, _err("BAD_REQUEST", "name and source are required"))
+                safe_name = Path(name).name
+                if not safe_name.endswith(".wh"):
+                    safe_name += ".wh"
+                dest = Path(__file__).resolve().parent.parent / "examples" / safe_name
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_text(source, encoding="utf-8")
+                self._send(200, {"ok": True, "name": safe_name, "path": str(dest)})
+                return
+            elif route == "/api/atlas/models":
+                import urllib.request
+                try:
+                    with urllib.request.urlopen("http://127.0.0.1:11435/v1/atlas/models", timeout=3) as r:
+                        self._send(200, json.loads(r.read().decode("utf-8")))
+                except Exception as exc:
+                    self._send(200, {"models": [], "error": str(exc)})
+                return
+            elif route == "/api/atlas/ask":
+                import urllib.request
+                prompt = str(data.get("prompt") or "").strip()
+                model = str(data.get("model") or "qwen3.5-9b-ud-q4-k-xl")
+                code_ctx = str(data.get("code") or "")
+                if not prompt:
+                    return self._send(400, _err("BAD_REQUEST", "prompt is required"))
+                sys_msg = (
+                    "You are the Whisper IDE AI Assistant. Whisper (.wh) uses clean Python-like syntax "
+                    "(fun/fn, let, var, type, if/elif/else, for i in 1..n:, pyimport, import json, print). "
+                    "When asked to write or fix code, return concise, runnable Whisper (.wh) code."
+                )
+                user_msg = prompt if not code_ctx else f"{prompt}\n\nCurrent file:\n```whisper\n{code_ctx[:4000]}\n```"
+                payload = json.dumps({
+                    "model": model,
+                    "messages": [{"role": "system", "content": sys_msg}, {"role": "user", "content": user_msg}],
+                    "max_tokens": 768,
+                    "temperature": 0.2,
+                }).encode("utf-8")
+                req = urllib.request.Request(
+                    "http://127.0.0.1:11435/v1/chat/completions",
+                    data=payload,
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                try:
+                    with urllib.request.urlopen(req, timeout=120) as r:
+                        res = json.loads(r.read().decode("utf-8"))
+                        msg = res.get("choices", [{}])[0].get("message", {})
+                        text = msg.get("content") or msg.get("reasoning_content") or ""
+                        self._send(200, {"ok": True, "reply": text, "model": model})
+                except Exception as exc:
+                    self._send(200, {"ok": False, "reply": "", "error": str(exc)})
+                return
             elif route == "/api/build":
                 source = self._source(data)
                 if source is None:
