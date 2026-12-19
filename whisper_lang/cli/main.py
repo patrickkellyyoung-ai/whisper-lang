@@ -966,6 +966,47 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("file")
     s.add_argument("-o", "--output", default=None)
     s.set_defaults(func=_cmd_userscript_cli)
+
+    def _cmd_migrate_cli(args) -> int:
+        from whisper_lang.ecosystem.wh_migrate import main as migrate_main
+        argv_m: list[str] = []
+        if args.path:
+            argv_m.append(args.path)
+        if args.dry_run:
+            argv_m.append("--dry-run")
+        if args.no_backup:
+            argv_m.append("--no-backup")
+        if args.json:
+            argv_m.append("--json")
+        if args.self_test:
+            argv_m.append("--self-test")
+        return int(migrate_main(argv_m) or 0)
+
+    s = sub.add_parser("migrate", help="migrate a Whisper Lang v1.0 project to v2.0")
+    s.add_argument("path", nargs="?", default=None)
+    s.add_argument("--dry-run", action="store_true")
+    s.add_argument("--no-backup", action="store_true")
+    s.add_argument("--json", action="store_true")
+    s.add_argument("--self-test", action="store_true")
+    s.set_defaults(func=_cmd_migrate_cli)
+
+    def _cmd_v2_status_cli(_args) -> int:
+        import json as _json
+        from whisper_lang.v2_platform import WhisperLangV2
+        print(_json.dumps(WhisperLangV2().status(), indent=2))
+        return 0
+
+    s = sub.add_parser("v2-status", help="show Whisper Lang v2.0 AI-Native & Self-Hosting status")
+    s.set_defaults(func=_cmd_v2_status_cli)
+
+    def _cmd_selfhost_verify_cli(_args) -> int:
+        import pytest as _pytest
+        from pathlib import Path as _Path
+        base = _Path(__file__).resolve().parents[1] / "selfhost"
+        return int(_pytest.main([str(base / "test_sh_vm.py"), str(base / "test_sh_native.py"), "-q"]))
+
+    s = sub.add_parser("selfhost-verify", help="verify Stage-0->Stage-1 VM & native codegen parity on all 10 examples")
+    s.set_defaults(func=_cmd_selfhost_verify_cli)
     return p
 
 

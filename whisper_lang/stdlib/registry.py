@@ -24,12 +24,12 @@ _MODULES = {
     "assert": "assert_lib", "assert_lib": "assert_lib", "atlas": "atlas_client",
     "atlas_client": "atlas_client", "collections": "collections", "crypto": "crypto_lib",
     "crypto_lib": "crypto_lib", "data_formats": "data_formats", "fs": "fs",
-    "http": "http_lib", "http_lib": "http_lib", "json": "json_lib",
+    "http": "http_lib", "http_lib": "http_lib", "io": ".v2_ai.std_mmap", "json": "json_lib",
     "json_lib": "json_lib", "math": "math_lib", "math_lib": "math_lib",
     "os": "os_lib", "os_lib": "os_lib", "strings": "strings", "time": "time_lib",
     "time_lib": "time_lib", "text_ai": "text_ai", "text": "text_lib", "text_lib": "text_lib",
     "stats": "stats_lib", "stats_lib": "stats_lib",
-    "parallel": "parallel_lib",
+    "parallel": "parallel_lib", "quant": ".v2_ai.quant_types",
     "trie": "trie_lib",
     "shell": "shell_lib", "shell_lib": "shell_lib",
 }
@@ -56,7 +56,7 @@ class StdlibRegistry:
         if key not in _MODULES:
             raise ImportError(f"unknown Whisper stdlib module: {name}")
         if key not in self._loaded:
-            self._loaded[key] = importlib.import_module(f"whisper_lang.stdlib.{_MODULES[key]}")
+            self._loaded[key] = importlib.import_module(f".{_MODULES[key]}", "whisper_lang.stdlib")
         return self._loaded[key]
 
     def exports(self, name: str) -> dict[str, Any]:

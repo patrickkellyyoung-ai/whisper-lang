@@ -158,18 +158,35 @@ class LanguageServer:
                     roots.append(folder["uri"])
             self.navigation.set_workspace_roots(roots)
             self.initialized = True
+            from whisper_lang.ecosystem.lsp_semantic import LEGEND
+
             return {"capabilities": {
                         "textDocumentSync": 1,
                         "positionEncoding": "utf-16",
                         "definitionProvider": True,
                         "referencesProvider": True,
                         "workspaceSymbolProvider": True,
+                        "semanticTokensProvider": {
+                            "legend": LEGEND,
+                            "full": True,
+                            "range": False,
+                        },
                     },
                     "serverInfo": {"name": "whisper-lsp", "version": "0.1.0"}}, []
         if not self.initialized:
             raise RequestError(-32002, "server is not initialized")
         if self.shutdown_requested:
             raise RequestError(-32600, "server has shut down")
+        if method == "textDocument/semanticTokens/full":
+            if not request:
+                raise RequestError(-32600, "semanticTokens/full must be a request")
+            document = self._document(params)
+            opened = self.documents.get(document["uri"])
+            if opened is None:
+                return {"data": []}, []
+            from whisper_lang.ecosystem.lsp_semantic import semantic_tokens_full
+
+            return semantic_tokens_full(opened.text), []
         if method == "shutdown":
             if not request:
                 raise RequestError(-32600, "shutdown must be a request")

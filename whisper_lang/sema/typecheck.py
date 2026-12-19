@@ -5,6 +5,10 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from whisper_lang.v2_ai.tensor_typecheck import (
+    TensorTypeError, infer_tensor_binary, parse_tensor_annotation,
+)
+
 
 @dataclass(frozen=True)
 class SourceSpan:
@@ -193,6 +197,23 @@ class StaticTypeChecker:
             rt = self.check_expr(expr["right"], env)
             if lt == "error" or rt == "error":
                 return "error"
+            if op in ("+", "-", "*", "/", "@") and (
+                lt.startswith("tensor<") or rt.startswith("tensor<")
+            ):
+                left_tensor = parse_tensor_annotation(lt)
+                right_tensor = parse_tensor_annotation(rt)
+                if left_tensor is None or right_tensor is None:
+                    return self._error(
+                        "E_TENSOR_TYPE", "two tensor operands", f"{lt},{rt}",
+                        f"Tensor operator {op!r} requires two tensor operands", span,
+                    )
+                try:
+                    return str(infer_tensor_binary(op, left_tensor, right_tensor))
+                except TensorTypeError as exc:
+                    return self._error(
+                        "E_TENSOR_SHAPE", "compatible tensor operands", f"{lt},{rt}",
+                        str(exc), span,
+                    )
             if op in ("+", "-", "*", "/", "%"):
                 if lt not in ("int", "float") or rt not in ("int", "float"):
                     return self._error(

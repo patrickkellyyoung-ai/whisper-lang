@@ -7,3 +7,24 @@ dist/
 *.exe
 *.pdb
 .whisper_cache/
+
+
+# Release & runtime hygiene
+*.pyo
+.pytest-tmp/
+.final-suite-tmp/
+.clean_venv_verify/
+.atlas_ptx_cache/
+venv/
+tmp*/
+probe_*/
+atlas100_runtime_*/
+atlas_dep_audit_*/
+.whisp*/
+whisp719-*/
+Fred_load/
+*.gguf
+*.safetensors
+*.db
+*.db-wal
+*.db-shm

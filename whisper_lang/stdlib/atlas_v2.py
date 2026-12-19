@@ -483,7 +483,7 @@ class Atlas:
                     raise AtlasError(f"unexpected stream line: {line[:120]}")
                 data = line[len("data:"):].strip()
                 if data == "[DONE]":
-                    break
+                    return
                 try:
                     event = json.loads(data)
                 except ValueError as exc:
@@ -492,24 +492,43 @@ class Atlas:
                     raise AtlasError(f"stream event is {type(event).__name__}, expected an object")
                 if event.get("error"):
                     raise AtlasError(str(event["error"]))
-                if event.get("done"):
+                finish_reason = None
+                text = event.get("text", "")
+                if "choices" in event:
+                    choices = event["choices"]
+                    if not isinstance(choices, list) or not all(isinstance(choice, dict) for choice in choices):
+                        raise AtlasError("malformed stream event choices")
+                    primary = next((choice for choice in choices if choice.get("index", 0) == 0), None)
+                    if primary is None:
+                        continue
+                    delta = primary.get("delta")
+                    if not isinstance(delta, dict):
+                        raise AtlasError("malformed stream event delta")
+                    text = delta.get("content")
+                    if text is not None and not isinstance(text, str):
+                        raise AtlasError("malformed stream event delta content")
+                    finish_reason = primary.get("finish_reason")
+                    if text is None and not finish_reason:
+                        continue
+                if text or ("choices" not in event and not event.get("done")):
+                    token = Token(text=str(text), index=index, model=str(event.get("model") or model or ""))
+                    index += 1
+                    if on_token is not None:
+                        on_token(token)
+                    yield token
+                if finish_reason or event.get("done"):
                     token = Token(
                         text="",
                         index=index,
                         done=True,
-                        finish_reason=str(event.get("finish_reason") or "stop"),
+                        finish_reason=str(finish_reason or event.get("finish_reason") or "stop"),
                         model=str(event.get("model") or model or ""),
                     )
                     if on_token is not None:
                         on_token(token)
                     yield token
                     return
-                text = str(event.get("text", ""))
-                token = Token(text=text, index=index, model=str(event.get("model") or model or ""))
-                index += 1
-                if on_token is not None:
-                    on_token(token)
-                yield token
+            raise AtlasError("ATLAS stream ended before a completion marker")
         finally:
             response.close()
 

@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import List
 
+from whisper_lang.v2_ai.wgsl_block_syntax import UnterminatedWGSLBlock, scan_wgsl_block
+
 
 KEYWORDS = frozenset({
     "fn", "let", "mut", "if", "elif", "else", "while", "for", "in",
@@ -39,7 +41,7 @@ class LexerError(SyntaxError):
         self.col = col
 
 
-def tokenize(source: str) -> List[Token]:
+def tokenize(source: str, *, recover_wgsl: bool = False) -> List[Token]:
     """Tokenize Whisper source code with Python-style INDENT/DEDENT/NEWLINE handling."""
     tokens: List[Token] = []
     indent_stack: List[int] = [0]
@@ -153,6 +155,26 @@ def tokenize(source: str) -> List[Token]:
             while pos < n and (source[pos].isalnum() or source[pos] == "_"):
                 pos += 1
             lex = source[start:pos]
+            if lex == "shader":
+                try:
+                    end = scan_wgsl_block(source, start)
+                except UnterminatedWGSLBlock as exc:
+                    if not recover_wgsl:
+                        raise LexerError(str(exc), line, col) from exc
+                    tokens.append(Token("WGSL_ERROR", str(exc), Span(line, col, start, n)))
+                    line += source.count("\n", start)
+                    line_start = source.rfind("\n") + 1
+                    pos = n
+                    continue
+                if end is not None:
+                    block = source[start:end]
+                    tokens.append(Token("WGSL_BLOCK", block, Span(line, col, start, end)))
+                    line += block.count("\n")
+                    last_newline = block.rfind("\n")
+                    if last_newline >= 0:
+                        line_start = start + last_newline + 1
+                    pos = end
+                    continue
             kind = "KEYWORD" if lex in KEYWORDS else "IDENT"
             tokens.append(Token(kind, lex, Span(line, col, start, pos)))
             continue

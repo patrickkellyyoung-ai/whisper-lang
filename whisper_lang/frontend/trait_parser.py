@@ -221,8 +221,23 @@ def parse_generic_type(type_str: str) -> TypeRef:
     m = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)\s*<(.+)>$", type_str)
     if m:
         base = m.group(1)
-        args = [a.strip() for a in _split_top_level(m.group(2))]
+        inner = m.group(2).strip()
+        depth = 0
+        for char in inner:
+            if char == "<":
+                depth += 1
+            elif char == ">":
+                depth -= 1
+                if depth < 0:
+                    raise SyntaxError(f"Unbalanced generic type arguments: {type_str!r}")
+        if depth != 0:
+            raise SyntaxError(f"Unbalanced generic type arguments: {type_str!r}")
+        args = [a.strip() for a in _split_top_level(inner)]
+        if not inner or any(not arg for arg in args) or inner.endswith(","):
+            raise SyntaxError(f"Empty generic type argument: {type_str!r}")
         return GenericType(base=base, args=args)
+    if "<" in type_str or ">" in type_str:
+        raise SyntaxError(f"Malformed generic type: {type_str!r}")
     return type_str
 
 

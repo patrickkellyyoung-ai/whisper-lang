@@ -16,13 +16,14 @@ each block independently picks indent or braces.
 Grammar (excerpt)::
 
     module   := item*
-    item     := pyimport | import | struct/type | enum | fn | stmt
+    item     := pyimport | import | struct/type | schema | agent | enum | fn | shader | stmt
     block    := "{" stmt* "}" | ":" INDENT stmt* DEDENT
     fn       := ["pub"] ["async"] "fn" IDENT "(" params ")" ["->" type] block
     struct   := "struct" IDENT (":" INDENT field+ DEDENT | "{" field* "}")
     enum     := "enum" IDENT (":" INDENT variant+ DEDENT | "{" variant* "}")
     stmt     := let/var | return | if/elif/else | while | for | break
               | continue | assign | exprstmt | match-expr
+    for      := "for" ["await"] IDENT "in" expr block
     match    := "match" expr (":" INDENT arm+ DEDENT | "{" arm* "}")
     arm      := pattern ["if" guard] "=>" expr
     expr     := Pratt over or/and/not, comparison, additive,
@@ -34,14 +35,19 @@ from dataclasses import dataclass, field
 from typing import List, Optional, Union
 
 from whisper_lang.frontend.lexer import Span, Token, tokenize
+from whisper_lang.v2_ai.agent_syntax import AgentSpec, AgentSyntaxError, parse_agent_tokens
+from whisper_lang.v2_ai.prompt_literals import PromptLiteralError, PromptTemplate, parse_prompt_template
+from whisper_lang.v2_ai.tensor_syntax import TensorSyntaxError, parse_tensor_tokens
+from whisper_lang.v2_ai.wgsl_block_syntax import wgsl_body
 
 __all__ = [
-    "Span", "ParseError", "Module", "FnDecl", "Param", "StructDecl", "Field",
+    "Span", "ParseError", "Module", "FnDecl", "Param", "StructDecl", "Field", "ShaderBlock", "SchemaDecl",
+    "AgentDecl",
     "EnumDecl", "Variant", "Let", "Return", "If", "While", "For", "Break",
     "Continue", "Assign", "ExprStmt", "PyImport", "Import", "Block",
-    "Literal", "Name", "Binary", "Unary", "Call", "Index", "Attr", "ListLit",
+    "Literal", "PromptLiteral", "Name", "Binary", "Unary", "Call", "Index", "Attr", "ListLit",
     "MatchExpr", "MatchArm", "WildcardPat", "LiteralPat", "BindingPat",
-    "VariantPat", "Try", "Await", "parse_module", "parse_source", "dump",
+    "VariantPat", "Try", "Await", "parse_module", "parse_module_recovering", "parse_source", "dump",
 ]
 
 
@@ -63,6 +69,16 @@ class Node:
 @dataclass
 class Module(Node):
     items: list = field(default_factory=list)
+
+
+@dataclass
+class ShaderBlock(Node):
+    code: str
+
+
+@dataclass
+class AgentDecl(Node):
+    spec: AgentSpec
 
 
 @dataclass
@@ -103,6 +119,12 @@ class FnDecl(Node):
 class StructDecl(Node):
     name: str = ""
     fields: list = field(default_factory=list)
+
+
+@dataclass
+class SchemaDecl(Node):
+    name: str
+    fields: list[Field]
 
 
 @dataclass
@@ -156,6 +178,7 @@ class For(Node):
     var: str = ""
     iterable: object = None
     body: Optional[Block] = None
+    is_async: bool = False
 
 
 @dataclass
@@ -190,6 +213,11 @@ class Literal(Node):
         if isinstance(self.value, str) and self.kind == "string":
             if len(self.value) >= 2 and self.value[0] in "\"'" and self.value[-1] == self.value[0]:
                 self.value = self.value[1:-1]
+
+
+@dataclass
+class PromptLiteral(Node):
+    template: PromptTemplate
 
 
 @dataclass
@@ -289,6 +317,8 @@ def dump(node) -> str:
         return "None"
     if isinstance(node, Module):
         return "Module(" + " ".join(dump(i) for i in node.items) + ")"
+    if isinstance(node, AgentDecl):
+        return f"Agent({node.spec!r})"
     if isinstance(node, Block):
         return "Block[" + " ".join(dump(s) for s in node.body) + "]"
     if isinstance(node, FnDecl):
@@ -323,7 +353,8 @@ def dump(node) -> str:
     if isinstance(node, While):
         return f"While({dump(node.cond)} {dump(node.body)})"
     if isinstance(node, For):
-        return f"For({node.var} in {dump(node.iterable)} {dump(node.body)})"
+        kind = "ForAwait" if node.is_async else "For"
+        return f"{kind}({node.var} in {dump(node.iterable)} {dump(node.body)})"
     if isinstance(node, Break):
         return "Break"
     if isinstance(node, Continue):
@@ -334,6 +365,8 @@ def dump(node) -> str:
         return f"Expr({dump(node.expr)})"
     if isinstance(node, Literal):
         return repr(node.value)
+    if isinstance(node, PromptLiteral):
+        return f"Prompt{node.template.parts!r}"
     if isinstance(node, Name):
         return node.ident
     if isinstance(node, Binary):
@@ -375,7 +408,7 @@ _BIN_PREC = {
     "or": 1, "and": 2,
     "==": 3, "!=": 3, "<": 3, ">": 3, "<=": 3, ">=": 3,
     "+": 4, "-": 4,
-    "*": 5, "/": 5, "%": 5,
+    "*": 5, "/": 5, "%": 5, "@": 5,
     "**": 6,
 }
 _ASSIGN_OPS = {"=", "+=", "-=", "*=", "/="}
@@ -385,6 +418,7 @@ class _Parser:
     def __init__(self, tokens: List[Token]):
         self.toks = tokens
         self.i = 0
+        self.in_async_function = False
 
     # -- token helpers --
     def peek(self, ahead: int = 0) -> Token:
@@ -423,19 +457,61 @@ class _Parser:
         return last
 
     # -- module --
-    def parse_module(self) -> Module:
+    def parse_module(self, diagnostics: list[ParseError] | None = None) -> Module:
         start = self.peek().span
         items = []
         self.skip_newlines()
         while not self.at_kind("EOF"):
-            items.append(self.parse_item())
+            if diagnostics is not None and self.at_kind("WGSL_ERROR"):
+                tok = self.next()
+                diagnostics.append(ParseError(tok.lexeme, tok.span))
+            elif diagnostics is not None and self.at("agent") and self.peek(1).kind == "IDENT":
+                index = self.i
+                try:
+                    items.append(self.parse_item())
+                except ParseError as exc:
+                    diagnostics.append(exc)
+                    self.i = index
+                    self.skip_invalid_agent()
+            else:
+                items.append(self.parse_item())
             self.skip_newlines()
         return Module(_span(start, self.toks[-1].span), items)
+
+    def skip_invalid_agent(self) -> None:
+        self.next()  # agent
+        self.next()  # name
+        if self.at("{"):
+            opening, closing = "{", "}"
+        elif self.at(":"):
+            self.next()
+            self.skip_newlines()
+            if not self.at_kind("INDENT"):
+                return
+            opening, closing = "INDENT", "DEDENT"
+        else:
+            while not self.at_kind("NEWLINE") and not self.at_kind("EOF"):
+                self.next()
+            return
+        self.next()
+        depth = 1
+        while depth and not self.at_kind("EOF"):
+            kind = self.next().kind
+            depth += int(kind == opening) - int(kind == closing)
 
     def parse_item(self):
         self.skip_newlines()
         tok = self.peek()
+        if tok.kind == "WGSL_BLOCK":
+            self.next()
+            return ShaderBlock(tok.span, wgsl_body(tok.lexeme))
         word = tok.lexeme
+        if word == "agent" and self.peek(1).kind == "IDENT":
+            try:
+                spec, self.i = parse_agent_tokens(self.toks, self.i)
+            except AgentSyntaxError as exc:
+                raise ParseError(str(exc), exc.span) from exc
+            return AgentDecl(_span(tok.span, self.toks[self.i - 1].span), spec)
         if word == "pyimport":
             return self.parse_pyimport()
         if word in ("import", "from"):
@@ -447,7 +523,7 @@ class _Parser:
             word = self.peek().lexeme
         if word == "async" or word == "fn":
             return self.parse_fn(is_pub)
-        if word in ("struct", "type"):
+        if word in ("struct", "type") or (word == "schema" and self.peek(1).kind == "IDENT"):
             return self.parse_struct()
         if word == "enum":
             return self.parse_enum()
@@ -510,7 +586,18 @@ class _Parser:
             raise ParseError("expected type name", tok.span)
         self.next()
         ty = tok.lexeme
-        if self.at("["):
+        if ty == "tensor" and self.at("<"):
+            try:
+                tensor, self.i = parse_tensor_tokens(self.toks, self.i)
+            except TensorSyntaxError as exc:
+                raise ParseError(str(exc), exc.span) from exc
+            ty = str(tensor)
+        elif ty == "stream" and self.at("<"):
+            self.next()
+            inner = self.parse_type()
+            self.expect(">")
+            ty = f"stream<{inner}>"
+        elif self.at("["):
             self.next()
             inner = self.parse_type()
             end = self.expect("]")
@@ -556,7 +643,12 @@ class _Parser:
         if self.at("->"):
             self.next()
             ret = self.parse_type()
-        body = self.parse_block()
+        enclosing_async = self.in_async_function
+        self.in_async_function = is_async
+        try:
+            body = self.parse_block()
+        finally:
+            self.in_async_function = enclosing_async
         return FnDecl(_span(first.span, body.span), name_tok.lexeme, params, ret,
                       body, is_async, is_pub)
 
@@ -592,8 +684,9 @@ class _Parser:
         t = self.peek()
         raise ParseError("expected ':' block or '{' block", t.span)
 
-    def parse_struct(self) -> StructDecl:
-        first = self.next()  # struct | type
+    def parse_struct(self) -> StructDecl | SchemaDecl:
+        first = self.next()  # struct | type | schema
+        kind = "schema" if first.lexeme == "schema" else "struct"
         name_tok = self.next()
         fields: List[Field] = []
         if self.at("{"):
@@ -601,10 +694,10 @@ class _Parser:
             self.skip_newlines()
             while not self.at("}"):
                 if self.at_kind("EOF"):
-                    raise ParseError("unterminated struct block", first.span)
+                    raise ParseError(f"unterminated {kind} block", first.span)
                 fstart = self.peek()
                 if fstart.kind not in ("IDENT", "KEYWORD"):
-                    raise ParseError("expected struct field name", fstart.span)
+                    raise ParseError(f"expected {kind} field name", fstart.span)
                 fname = self.next().lexeme
                 ftype = None
                 fend = fstart
@@ -621,11 +714,13 @@ class _Parser:
             self.next()
             self.skip_newlines()
             if not self.at_kind("INDENT"):
-                raise ParseError("expected indented struct fields", self.peek().span)
+                raise ParseError(f"expected indented {kind} fields", self.peek().span)
             self.next()
             self.skip_newlines()
             while not self.at_kind("DEDENT") and not self.at_kind("EOF"):
                 fstart = self.peek()
+                if kind == "schema" and fstart.kind not in ("IDENT", "KEYWORD"):
+                    raise ParseError("expected schema field name", fstart.span)
                 fname = self.next().lexeme
                 ftype = None
                 fend = fstart
@@ -637,10 +732,12 @@ class _Parser:
                 self._end_of_stmt()
                 self.skip_newlines()
             if not self.at_kind("DEDENT"):
-                raise ParseError("unterminated struct block", first.span)
+                raise ParseError(f"unterminated {kind} block", first.span)
             end = self.next()
         else:
-            raise ParseError("expected '{' or ':' after struct name", self.peek().span)
+            raise ParseError(f"expected '{{' or ':' after {kind} name", self.peek().span)
+        if kind == "schema":
+            return SchemaDecl(_span(first.span, end.span), name_tok.lexeme, fields)
         return StructDecl(_span(first.span, end.span), name_tok.lexeme, fields)
 
     def parse_enum(self) -> EnumDecl:
@@ -718,11 +815,18 @@ class _Parser:
             return While(_span(first.span, body.span), cond, body)
         if word == "for":
             first = self.next()
+            is_async = self.at("await") and self.peek(1).lexeme != "in"
+            if is_async:
+                marker = self.next()
+                if not self.in_async_function:
+                    raise ParseError("for await requires an async function", marker.span)
+                if not self.at_kind("IDENT"):
+                    raise ParseError("expected a binding name after for await", self.peek().span)
             var = self.next().lexeme
             self.expect("in")
             it = self.parse_expr()
             body = self.parse_block()
-            return For(_span(first.span, body.span), var, it, body)
+            return For(_span(first.span, body.span), var, it, body, is_async)
         if word == "break":
             first = self.next()
             end = self._end_of_stmt()
@@ -960,7 +1064,14 @@ class _Parser:
 
     def parse_atom(self):
         tok = self.next()
-        if tok.kind == "NUMBER":
+        if tok.lexeme == "prompt" and self.at_kind("STRING"):
+            quoted = self.next()
+            try:
+                template = parse_prompt_template(quoted.lexeme)
+            except PromptLiteralError as exc:
+                raise ParseError(str(exc), quoted.span) from exc
+            node = PromptLiteral(_span(tok.span, quoted.span), template)
+        elif tok.kind == "NUMBER":
             val = float(tok.lexeme) if "." in tok.lexeme else int(tok.lexeme.replace("_", ""))
             node = Literal(tok.span, val, "float" if isinstance(val, float) else "int")
         elif tok.kind == "STRING":
@@ -1001,6 +1112,17 @@ class _Parser:
 def parse_module(source: str) -> Module:
     """Parse Whisper source (indent and/or brace blocks) into one AST."""
     return _Parser(tokenize(source)).parse_module()
+
+
+def parse_module_recovering(source: str) -> tuple[Module, list[ParseError]]:
+    """Keep good top-level items around invalid agents or an unclosed WGSL tail.
+
+    An unclosed raw shader consumes the tail: a later `fn` could still be WGSL.
+    All other syntax errors retain the strict parser's behavior.
+    """
+    errors: list[ParseError] = []
+    module = _Parser(tokenize(source, recover_wgsl=True)).parse_module(errors)
+    return module, errors
 
 
 parse_source = parse_module

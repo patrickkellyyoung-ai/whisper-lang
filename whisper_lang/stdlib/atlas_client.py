@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import json
 from typing import Any, Dict, List
-from urllib.request import Request, urlopen
+from urllib.request import urlopen
+
+from whisper_lang.v2_ai.std_atlas import DEFAULT_BASE_URL, infer as infer
+from whisper_lang.v2_ai.std_embed import embed as embed
 
 
 class AtlasClient:
     """Client for local Whisper ATLAS HTTP API (default `http://127.0.0.1:11435`)."""
 
-    def __init__(self, base_url: str = "http://127.0.0.1:11435") -> None:
+    def __init__(self, base_url: str = DEFAULT_BASE_URL) -> None:
         self.base_url = base_url.rstrip("/")
 
     def list_models(self) -> List[Dict[str, Any]]:
@@ -19,20 +22,8 @@ class AtlasClient:
         return list(data.get("models", []))
 
     def chat(self, model: str, prompt: str) -> str:
-        payload = json.dumps({
-            "model": model,
-            "messages": [{"role": "user", "content": prompt}],
-        }).encode("utf-8")
-        req = Request(
-            f"{self.base_url}/v1/chat/completions",
-            data=payload,
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        with urlopen(req, timeout=30) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-        return str(data["choices"][0]["message"]["content"])
+        return infer(model, prompt, base_url=self.base_url)
 
 
-def connect(base_url: str = "http://127.0.0.1:11435") -> AtlasClient:
+def connect(base_url: str = DEFAULT_BASE_URL) -> AtlasClient:
     return AtlasClient(base_url=base_url)
